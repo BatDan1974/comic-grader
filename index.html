@@ -93,6 +93,14 @@ a.btn{text-decoration:none}
 details summary{cursor:pointer;color:var(--mute);font-size:14px}
 table.scale{width:100%;border-collapse:collapse;font-size:13px}
 table.scale td{padding:4px 6px;border-bottom:1px solid var(--line)}
+.slab input,.slab select,#slabCfg input{padding:8px;font-size:14px}
+.slab .grid2>div,#slabCfg>div{display:flex;flex-direction:column;justify-content:flex-end}
+.slab a.btn.off{opacity:.45;pointer-events:none}
+.verdict{font-weight:800;font-size:16px;margin-bottom:4px}
+.costs{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+.costs td{padding:3px 0;border-bottom:1px solid var(--line)}
+.costs td:last-child{text-align:right;white-space:nowrap}
+.costs tr.tot td{font-weight:800;color:var(--text);border-bottom:0}
 @media (max-width:520px){.bar{flex-wrap:wrap;row-gap:6px;padding-bottom:6px}.logo{width:100%;justify-content:center}nav{margin-left:0;width:100%;justify-content:space-around}nav button{flex:1}}
 @media (max-width:420px){.logo .brand{font-size:20px}.logo img{width:34px;height:34px}nav button{padding:7px 7px;font-size:13px}.badge{width:88px;height:88px}.badge .n{font-size:32px}}
 
@@ -207,6 +215,25 @@ sp.addEventListener("click",hide);sp.addEventListener("keydown",e=>{if(e.key==="
       <p class="small" id="ebayNote">Opens eBay's sold listings, including raw and slabbed (CGC/CBCS/PGX) copies.</p>
     </div>
 
+    <h3>Worth slabbing?</h3>
+    <div class="slab">
+      <p class="small" style="margin-top:0">Check sold prices, then compare selling raw with paying CGC UK to slab it.</p>
+      <div class="btns" style="margin-bottom:10px">
+        <a class="btn sm" id="slabSold" target="_blank" rel="noopener" style="flex:1">CGC sold at this grade</a>
+        <a class="btn sm" id="slabSoldLow" target="_blank" rel="noopener" style="flex:1">One grade lower</a>
+      </div>
+      <div class="grid2">
+        <div><label class="f">Raw copy sells for (£)</label><input type="text" inputmode="decimal" id="slabRaw" placeholder="e.g. 40"></div>
+        <div><label class="f" id="slabValLbl">CGC copy sells for (£)</label><input type="text" inputmode="decimal" id="slabVal" placeholder="e.g. 120"></div>
+        <div><label class="f" id="slabLowLbl">CGC one grade lower (£)</label><input type="text" inputmode="decimal" id="slabLow" placeholder="optional"></div>
+        <div><label class="f">Books in submission</label><input type="text" inputmode="numeric" id="slabBooks" placeholder="1"></div>
+        <div><label class="f">CGC tier</label><select id="slabTier"></select></div>
+        <div><label class="f">Pressing per book (£)</label><input type="text" inputmode="decimal" id="slabPress" placeholder="0"></div>
+      </div>
+      <div id="slabOut"></div>
+      <p class="small">Fees and postage are set in <a href="#" data-goto="settings">Settings</a>. Your grade is an estimate, so check what a CGC copy one grade lower sells for too.</p>
+    </div>
+
     <h3>Notes</h3>
     <textarea id="notes" placeholder="Anything else worth recording"></textarea>
 
@@ -273,6 +300,13 @@ sp.addEventListener("click",hide);sp.addEventListener("keydown",e=>{if(e.key==="
     </select>
     <input type="text" id="modelCustom" class="hidden" placeholder="Model name, e.g. gemini-3.8-flash" style="margin-top:8px">
     <p class="small">Free daily limits differ by model and Google changes them. If you hit the limit, switch model or come back tomorrow (it resets at midnight Pacific time, around 8am UK).</p>
+  </div>
+  <div class="card">
+    <h2>Slabbing costs (CGC UK)</h2>
+    <p class="small" style="margin-top:0">Used by "Worth slabbing?". Prices per book in £ including VAT, from CGC's London fees effective 6 Jan 2026. CGC changes them, so check <a href="https://www.cgccards.uk/news/article/14705/services-fees-2026-updates-uk/" target="_blank" rel="noopener">their fee list</a> and edit them here when they do.</p>
+    <div class="grid2" id="slabCfg"></div>
+    <button class="btn sm" id="slabReset">Reset to defaults</button>
+    <p class="small">The High Value limit is a guess (CGC's US limit is $1,000), and the postage figures are estimates, so change them to match your own CGC invoices. UK private sellers on eBay currently pay no selling fees, so leave that at 0% unless you sell as a business.</p>
   </div>
   <div class="card">
     <details><summary>How grades are worked out</summary>
@@ -388,6 +422,51 @@ function computeGrade(defs, hand = {}){
 if (typeof module !== "undefined") module.exports = {SCALE, ABBR, NAME, TYPES, TYPE, HAND, computeGrade, idxOf, ceilingOf, PHOTO_CAP};
 
 // ENGINE-END
+
+// SLAB-START
+/* "Worth slabbing?" maths. Fees are £ per book incl. VAT (CGC London, effective 6 Jan 2026). */
+const SLAB_DEF = {modern:36, vintage:48, modernBulk:32.4, vintageBulk:45.6, high:114, unlPct:4.8, unlMin:144,
+                  stdMax:300, highMax:750, discount:0, postOut:10, postBack:25, sellFee:0};
+const SLAB_TIERS = {auto:"Auto (by year and value)", modern:"Modern (1975 on)", vintage:"Vintage (pre-1975)",
+                    modernBulk:"Modern Bulk (25+ books)", vintageBulk:"Vintage Bulk (25+ books)", high:"High Value", unlimited:"Unlimited Value"};
+const num = v => { const n = parseFloat(String(v ?? "").replace(/[£$,\s]/g, "")); return isFinite(n) && n >= 0 ? n : null; };
+function pickTier(year, fmv, books, c){
+  const y = num(year), vintage = y != null && y < 1975;
+  if (fmv > c.highMax) return "unlimited";
+  if (fmv > c.stdMax) return "high";
+  if (books >= 25) return vintage ? "vintageBulk" : "modernBulk";
+  return vintage ? "vintage" : "modern";
+}
+/* inp: {raw, slabbed, lower, books, tier, pressing, year} (strings ok); c: fee config */
+function computeSlab(inp, c){
+  const raw = num(inp.raw), val = num(inp.slabbed), low = num(inp.lower);
+  const books = Math.max(1, Math.round(num(inp.books) || 1));
+  const press = num(inp.pressing) || 0;
+  const fmv = val ?? raw ?? 0;
+  const tier = inp.tier && inp.tier !== "auto" && SLAB_TIERS[inp.tier] ? inp.tier : pickTier(inp.year, fmv, books, c);
+  const warn = [];
+  let grading = tier === "unlimited" ? Math.max((c.unlPct / 100) * fmv, c.unlMin) : c[tier];
+  grading *= 1 - (c.discount || 0) / 100;
+  if (/Bulk/.test(tier) && books < 25) warn.push("Bulk tiers need at least 25 books in one submission.");
+  const maxV = tier === "high" ? c.highMax : tier === "unlimited" ? Infinity : c.stdMax;
+  if (fmv > maxV) warn.push(`A £${fmv} book is over the £${maxV} limit for that tier, so CGC would move it up a tier and charge more.`);
+  const shared = (c.postOut + c.postBack) / books;
+  const cost = grading + press + shared;
+  const keep = 1 - (c.sellFee || 0) / 100;
+  const r = {tier, grading, press, shared, books, cost, warn, raw, val, low};
+  if (raw == null) return {...r, state:"need-raw"};
+  r.breakEven = (raw * keep + cost) / keep;          // CGC sale price where slabbing = selling raw
+  if (val == null) return {...r, state:"need-val"};
+  r.gain = (val - raw) * keep - cost;                 // extra money vs selling raw
+  if (low != null) r.gainLow = (low - raw) * keep - cost;
+  const bar = Math.max(10, 0.25 * cost);              // worth the wait and risk?
+  r.state = r.gain <= 0 ? "no" : r.gain < bar ? "marginal" : (r.gainLow != null && r.gainLow < 0) ? "risky" : "yes";
+  return r;
+}
+const SLAB_SHORT = {yes:"Worth slabbing", risky:"Slabbing: risky", marginal:"Slabbing: marginal", no:"Not worth slabbing"};
+if (typeof module !== "undefined") module.exports = {...module.exports, SLAB_DEF, computeSlab, pickTier};
+// SLAB-END
+
 const fmt = g => g.toFixed(1);
 
 /* ---------------- Storage helpers ---------------- */
@@ -597,6 +676,7 @@ function updateGrade(){
   $("#gAi").innerHTML = current.ai?.grade ? `AI's own estimate: <strong>${fmt(SCALE[idxOf(current.ai.grade)])}</strong>` : "";
   document.querySelectorAll(".def").forEach((el,i)=>el.querySelector(".captag")?.classList.toggle("hidden", i!==g.worstIndex));
   updateEbay(g.grade);
+  updateSlab(g.grade);
   return g;
 }
 function renderDefects(){
@@ -637,7 +717,7 @@ $("#manual").onclick = ()=>{ if (!current) current = {defects:[], ai:null}; stat
 function resetForm(){
   current = null; photos = {};
   ["title","issue","publisher","year","notes"].forEach(k=>$("#"+k).value="");
-  renderHand(); $("#resultCard").classList.add("hidden"); status(""); renderPhotos();
+  renderHand(); setSlabInputs(); $("#resultCard").classList.add("hidden"); status(""); renderPhotos();
 }
 $("#newBook").onclick = ()=>{ resetForm(); window.scrollTo(0,0); };
 
@@ -649,6 +729,7 @@ $("#save").onclick = async ()=>{
     publisher: $("#publisher").value.trim(), year: $("#year").value.trim(),
     hand: handVals(), notes: $("#notes").value,
     defects: current.defects, ai: current.ai, grade: g.grade, abbr: g.abbr,
+    slab: {...slabInputs(), verdict: SLAB_SHORT[computeSlab({...slabInputs(), year:$("#year").value}, slabCfg()).state] || ""},
     thumb: current.thumb || (photos.front ? await thumb(photos.front) : ""),
     date: new Date().toISOString()
   };
@@ -670,7 +751,8 @@ function renderList(){
       ${c.thumb?`<img src="${c.thumb}" alt="">`:`<div class="ph"></div>`}
       <div><div class="t">${esc(c.title)}${c.issue?" #"+esc(c.issue):""}</div>
       <div class="s">${esc([c.publisher,c.year].filter(Boolean).join(" · "))}</div>
-      <div class="s">${new Date(c.date).toLocaleDateString()}</div></div>
+      <div class="s">${new Date(c.date).toLocaleDateString()}</div>
+      ${c.slab?.verdict?`<div class="s">${esc(c.slab.verdict)}</div>`:""}</div>
       <div class="g">${fmt(c.grade)}<small>${esc(c.abbr)}</small>
         ${c.title&&c.title!=="Untitled"?`<a class="ebay-mini" href="${esc(ebayUrl(c.title,c.issue,c.year,null))}" target="_blank" rel="noopener">eBay sold ›</a>`:""}</div>
     </div>`).join("") : `<p class="small">${collection.length?"No matches.":"Nothing saved yet. Grade a book and tap Save."}</p>`;
@@ -683,6 +765,7 @@ function openItem(id){
   ["title","issue","publisher","year","notes"].forEach(k=>$("#"+k).value = c[k]||"");
   renderHand(c.hand||{});
   current = {id:c.id, defects: JSON.parse(JSON.stringify(c.defects||[])).filter(d=>TYPE[d.type]&&d.level!=null), ai:c.ai, thumb:c.thumb};
+  setSlabInputs(c.slab||{});
   showTab("grade"); showResult();
   status(`Editing a saved book. <a href="#" id="delBook">Delete it</a>`, "warn");
   $("#delBook").onclick = e=>{ e.preventDefault(); if (!confirmDel(c)) return; };
@@ -762,6 +845,64 @@ function updateEbay(grade){
 document.querySelectorAll("#ebaySite button").forEach(b=>b.onclick=()=>{ settings.ebay = b.dataset.site; saveSettings(); if (current) updateGrade(); });
 ["title","issue","year"].forEach(k=>$("#"+k).addEventListener("input",()=>{ if (current) updateGrade(); }));
 
+/* ---------------- Worth slabbing? ---------------- */
+const SLAB_CFG_FIELDS = [["modern","Modern £"],["vintage","Vintage £"],["modernBulk","Modern Bulk £ (25+)"],["vintageBulk","Vintage Bulk £ (25+)"],
+  ["high","High Value £"],["unlPct","Unlimited Value % of value"],["unlMin","Unlimited Value minimum £"],["stdMax","Modern/Vintage max value £"],
+  ["highMax","High Value max value £"],["discount","CGC membership discount %"],["postOut","Postage to CGC £ (per parcel)"],
+  ["postBack","Return postage £ (per parcel)"],["sellFee","Selling fees %"]];
+function slabCfg(){ return {...SLAB_DEF, ...(settings.slab||{})}; }
+function renderSlabCfg(){
+  const c = slabCfg();
+  $("#slabCfg").innerHTML = SLAB_CFG_FIELDS.map(([k,l])=>`<div><label class="f">${esc(l)}</label><input type="text" inputmode="decimal" data-cfg="${k}" value="${esc(c[k])}"></div>`).join("");
+  document.querySelectorAll("[data-cfg]").forEach(inp=>inp.oninput=()=>{
+    const k = inp.dataset.cfg, v = num(inp.value);
+    settings.slab = {...(settings.slab||{})};
+    if (v == null) delete settings.slab[k]; else settings.slab[k] = v;
+    saveSettings(); if (current) updateSlab();
+  });
+}
+$("#slabReset").onclick = ()=>{ settings.slab = {}; saveSettings(); renderSlabCfg(); if (current) updateSlab(); };
+$("#slabTier").innerHTML = Object.entries(SLAB_TIERS).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("");
+const SLAB_IN = {raw:"#slabRaw", slabbed:"#slabVal", lower:"#slabLow", books:"#slabBooks", tier:"#slabTier", pressing:"#slabPress"};
+function slabInputs(){ const o = {}; for (const [k,s] of Object.entries(SLAB_IN)) o[k] = $(s).value; return o; }
+function setSlabInputs(v = {}){ for (const [k,s] of Object.entries(SLAB_IN)) $(s).value = v[k] ?? (k==="tier" ? "auto" : ""); }
+Object.values(SLAB_IN).forEach(s=>$(s).addEventListener(s==="#slabTier"?"change":"input", ()=>{ if (current) updateSlab(); }));
+const gbp = n => "£" + n.toFixed(2).replace(/\.00$/, "");
+
+let lastGrade = null;
+function updateSlab(grade = lastGrade){
+  if (grade == null) return; lastGrade = grade;
+  const lowG = SCALE[Math.min(idxOf(grade) + 1, SCALE.length - 1)];
+  $("#slabValLbl").textContent = `CGC ${fmt(grade)} sells for (£)`;
+  $("#slabLowLbl").textContent = `CGC ${fmt(lowG)} sells for (£)`;
+  const t = $("#title").value.trim(), n = $("#issue").value.trim(), y = $("#year").value.trim();
+  [["#slabSold", grade, `CGC ${fmt(grade)} sold`], ["#slabSoldLow", lowG, `CGC ${fmt(lowG)} sold`]].forEach(([s,g,txt])=>{
+    const a = $(s); a.href = t ? ebayUrl("CGC " + t, n, y, g) : "#"; a.classList.toggle("off", !t); a.textContent = txt;
+  });
+  const r = computeSlab({...slabInputs(), year:y}, slabCfg());
+  const costs = `<table class="costs">
+    <tr><td>CGC grading, ${esc(SLAB_TIERS[r.tier].replace(/ \(.*\)$/, ""))} tier</td><td>${gbp(r.grading)}</td></tr>
+    ${r.press ? `<tr><td>Pressing</td><td>${gbp(r.press)}</td></tr>` : ""}
+    <tr><td>Postage both ways${r.books > 1 ? ` (split over ${r.books} books)` : ""}</td><td>${gbp(r.shared)}</td></tr>
+    <tr class="tot"><td>Cost to slab this book</td><td>${gbp(r.cost)}</td></tr></table>`;
+  const lowTxt = r.gainLow == null ? "" : r.gainLow >= 0
+    ? ` Even at ${fmt(lowG)} you'd still be ${gbp(r.gainLow)} up.`
+    : ` If CGC grades it ${fmt(lowG)}, you'd lose ${gbp(-r.gainLow)}.`;
+  const be = r.breakEven != null ? ` A CGC copy needs to sell for over <b>${gbp(r.breakEven)}</b> to beat selling raw.` : "";
+  let box, head = "", body = "";
+  switch (r.state){
+    case "need-raw": box = "warnbox"; body = "Enter what a raw copy sells for to get a verdict."; break;
+    case "need-val": box = "warnbox"; body = `Slabbing pays only if a CGC ${fmt(grade)} sells for more than <b>${gbp(r.breakEven)}</b>. Check the sold listings above.`; break;
+    case "yes": box = "okbox"; head = "Worth slabbing"; body = `About ${gbp(r.gain)} more than selling it raw, after costs.${lowTxt}`; break;
+    case "risky": box = "warnbox"; head = "Risky"; body = `About ${gbp(r.gain)} more at ${fmt(grade)}.${lowTxt}`; break;
+    case "marginal": box = "warnbox"; head = "Marginal"; body = `Only about ${gbp(r.gain)} better off than selling raw, which isn't much for the wait and the chance of a lower grade.${lowTxt}${be}`; break;
+    case "no": box = "errbox"; head = "Not worth it"; body = `You'd be about ${gbp(-r.gain)} worse off than selling it raw.${be} Only slab it if you want it slabbed for your own collection.`; break;
+  }
+  if (r.books === 1 && r.shared > r.grading / 2) r.warn.push("Postage is a big share of the cost. Sending several books in one parcel splits it.");
+  $("#slabOut").innerHTML = `<div class="${box}">${head ? `<div class="verdict">${head}</div>` : ""}${body}${costs}
+    ${r.warn.map(w=>`<p class="small" style="margin:6px 0 0">⚠ ${esc(w)}</p>`).join("")}</div>`;
+}
+
 /* ---------------- Links ---------------- */
 const LINKS = [
   {group:"My channel", items:[
@@ -782,8 +923,8 @@ function renderLinks(){
 }
 
 /* ---------------- Init ---------------- */
-renderPhotos(); renderHand(); renderLinks(); loadSettings();
-window.__test = {computeGrade, TYPES};
+renderPhotos(); renderHand(); renderLinks(); loadSettings(); renderSlabCfg(); setSlabInputs();
+window.__test = {computeGrade, TYPES, computeSlab};
 </script>
 </body>
 </html>
